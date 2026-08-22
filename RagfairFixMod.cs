@@ -25,6 +25,7 @@ public class RagfairFixMod(
         new ReturnUnsoldPlayerOfferOwnerPatch(saveServer, logger).Enable();
 
         EnableImmediateDelistedOfferReturn();
+        EnableOfferCacheSync();
 
         var cleanupService = new StartupOrphanOfferCleanupService(saveServer, logger);
         await cleanupService.RepairOrphanedOfferOwnersAsync();
@@ -51,6 +52,30 @@ public class RagfairFixMod(
                 "Failed to enable immediate return of manually delisted offers; " +
                 "existing unsold-offer fixes remain active and the native " +
                 "ExpiredOfferThreshold behavior is kept.",
+                exception);
+        }
+    }
+
+    /// <summary>
+    ///     Enables the "profile delete clears cached flea offers, profile upload
+    ///     registers them immediately" feature. Isolated so a failure here cannot
+    ///     abort the other fixes; without it the cache only refreshes on restart.
+    /// </summary>
+    private void EnableOfferCacheSync()
+    {
+        try
+        {
+            var cacheSync = new FleaOfferCacheSyncService(ragfairOfferService, logger);
+            new RemoveProfileOfferCleanupPatch(cacheSync, saveServer, logger).Enable();
+            new DeleteProfileByIdOfferCleanupPatch(cacheSync, saveServer, logger).Enable();
+            new AddProfileOfferRegisterPatch(cacheSync, logger).Enable();
+            logger.Info("Flea offer cache sync on profile delete/upload enabled");
+        }
+        catch (Exception exception)
+        {
+            logger.Error(
+                "Failed to enable flea offer cache sync for profile delete/upload; " +
+                "offers will only refresh after a server restart.",
                 exception);
         }
     }

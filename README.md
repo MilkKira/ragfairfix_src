@@ -3,11 +3,13 @@
 ## 当前状态
 
 - 目标环境：SPT 4.0.13，.NET 9。
-- 当前稳定版本：RagfairFix 1.4.0。
+- 当前稳定版本：RagfairFix 1.5.0。
 - 作者与 Mod GUID：`Mochix2Milk` / `com.ch46284.ragfair-fix`。
 - 1.3.0 的逐次退还诊断日志已经从源码移除；已安装版本恢复为经过校验的 1.2.0 备份。
 - 1.3.0 DLL 被保留为旁路文件 `RagfairFix.dll.1.3.0`，不会被 SPT 当作插件加载。
 - 1.4.0 新增“手动下架后等 `Sell.ExpireSeconds` 到期即立即退还”的独立 Harmony 补丁（见下）。
+- 1.5.0 新增“删除/上传档案后立即同步跳蚤报价缓存”的补丁（见下）。
+- 与 ProfileManager 插件（`com.Mochix2Neko.ProfileManager`）兼容：1.5.0 的缓存同步钩子与其删除/上传流程是配合关系，不冲突（见下）。
 
 ## 原始故障
 
@@ -88,6 +90,67 @@ SPTarkov.Server.Core.Services.RagfairOfferService
 - 没有绕过 `Sell.ExpireSeconds`。
 - 没有删除无法确认归属的孤儿物品或报价。
 
+## 1.5.0 新增：删除/上传后立即同步跳蚤报价缓存
+
+### 背景
+
+SPT 只在服务端启动后的第一次跳蚤更新把档案报价读入内存缓存 `RagfairOfferHolder`（`RagfairOfferService.AddPlayerOffers()`，一次性标志 `_playerOffersLoaded`）。ProfileManager 删除/上传档案只操作 `SaveServer`，不碰该缓存，因此此前删除后报价会一直挂在跳蚤上、上传后报价要等重启才注册。1.5.0 在 `SaveServer` 相关方法上挂独立补丁解决。
+
+### 新增 Harmony 补丁
+
+- `RemoveProfileOfferCleanupPatch`：挂 `SaveServer.RemoveProfile(MongoId)`（ProfileManager 删除、启动器删除都走这里）。前缀先抓取该档案 `RagfairInfo.Offers` 的报价 ID，后缀立即把这些报价从跳蚤缓存移除。
+- `DeleteProfileByIdOfferCleanupPatch`：挂 `SaveServer.DeleteProfileById(MongoId)`（上传流程先删除旧档案走这里）。同样立即清掉旧档案的缓存报价，避免上传后残留旧报价对象。
+- `AddProfileOfferRegisterPatch`：挂 `SaveServer.AddProfile(SptProfile)`（上传、新建档案都走这里）。后缀立即把该档案的报价注册进跳蚤缓存并打上 `CreatedBy = Player`；新建档案没有报价，因此是空操作。
+
+补丁目标通过参数类型精确解析：
+
+```text
+SPTarkov.Server.Core.Servers.SaveServer
+  RemoveProfile(MongoId) : bool
+  DeleteProfileById(MongoId) : bool
+  AddProfile(SptProfile) : void
+```
+
+### 幂等与回滚
+
+- 注册时逐个检查 `DoesOfferExist`，已存在的报价直接跳过，不会触发 `RagfairOfferHolder.AddOffer` 的 ID 重生成逻辑，因此不会产生重复报价。
+- 删除时按删除前抓取的报价 ID 清理，缺失的报价跳过；同时清理下架立即退还注册表里的对应项。
+- 三个补丁任一注册失败（目标方法缺失等）不会影响其他补丁，回退为“重启后刷新缓存”的原生行为。
+
+### 验证
+
+1. 挂售若干物品，用 ProfileManager 删除该档案。
+2. 立即搜索对应物品，确认报价已从跳蚤消失（不再需要重启）。
+3. 上传一个带 `RagfairInfo.Offers` 的档案，确认其报价立即出现在跳蚤并可被购买/搜索。
+4. 观察服务端日志：`Removed N cached flea offer(s) of profile ...` 与 `Registered N flea offer(s) for profile ...`。
+
+## 与 ProfileManager 插件的兼容性
+
+### 结论
+
+不冲突，且 1.5.0 起两者是配合关系：ProfileManager 负责删除/上传档案，RagfairFix 挂在其调用的 `SaveServer` 方法上同步跳蚤报价缓存。
+
+### 核对依据
+
+- Harmony 补丁面零交集：ProfileManager 插件不引用 Harmony、没有任何补丁；RagfairFix 的补丁目标（`ReturnUnsoldPlayerOffer`、`FlagOfferForRemoval`、`EnoughExpiredOffersExistToProcess`、`SaveServer.RemoveProfile/DeleteProfileById/AddProfile`）不会与它重复挂载。
+- 路由独立：ProfileManager 通过 `IHttpListener` 只接管 `/profileManager/*` 前缀；RagfairFix 不注册 HTTP 路由。
+- DI 与加载独立：两者都是独立程序集、各自 `[Injectable]` + `IOnLoad`，TypePriority 不同（ProfileManager `PreSptModLoader + 1`，RagfairFix `SaveCallbacks + 1`），无循环依赖。
+- 元数据无冲突：ModGuid/作者不同（`com.Mochix2Neko.ProfileManager` vs `com.ch46284.ragfair-fix`），均未声明 `Incompatibilities` 或 `ModDependencies`。
+
+### 配合关系
+
+| ProfileManager 操作 | 调用的 SaveServer 方法 | RagfairFix 1.5.0 钩子 |
+|---|---|---|
+| 删除档案 | `RemoveProfile` | `RemoveProfileOfferCleanupPatch`：立即清缓存报价 |
+| 上传档案（先删旧） | `DeleteProfileById` | `DeleteProfileByIdOfferCleanupPatch`：清旧报价 |
+| 上传档案（再添新） | `AddProfile` | `AddProfileOfferRegisterPatch`：立即注册新报价 |
+
+### 注意事项
+
+- 钩子挂在 `SaveServer` 层，覆盖面比 ProfileManager 更广：启动器删除档案（`LauncherCallbacks` / `LauncherV2Controller`）同样会触发清缓存，语义一致，无害。
+- 上传带已过期报价的档案：注册后会被下一次跳蚤更新标记过期并走 Ragman 退还（配合 1.4.0 的退还路径），属预期行为。
+- 未来风险：若 ProfileManager 以后改用 Harmony 挂 `SaveServer` 的同一方法，才需要关注补丁执行顺序；目前不存在。
+
 ## 为什么手动下架不是立即退还
 
 SPT 4.0.13 的原生流程不是同步退还：
@@ -144,13 +207,13 @@ RagfairFix 1.3.0 曾加入以下标签用于定位运行时流程：
 
 ## 文件与回滚
 
-- 活动 DLL：`mods/MilkRagfairFix/RagfairFix.dll`（1.4.0 构建后替换）
+- 活动 DLL：`mods/MilkRagfairFix/RagfairFix.dll`（1.5.0 构建后替换）
 - 稳定备份：`mods/MilkRagfairFix/RagfairFix.dll.1.2.0.bak`
 - 诊断版本：`mods/MilkRagfairFix/RagfairFix.dll.1.3.0`
 - 更早的禁用版本：`mods/MilkRagfairFix/RagfairFix.dll.Disabled`
 - 源码：`ragfairfix_src/`
 
-SPT 只应加载扩展名恰好为 `.dll` 的活动文件。旁路备份不要改回 `.dll`，除非明确执行版本切换。1.4.0 源码在 `ragfairfix_src/`，构建命令：
+SPT 只应加载扩展名恰好为 `.dll` 的活动文件。旁路备份不要改回 `.dll`，除非明确执行版本切换。1.5.0 源码在 `ragfairfix_src/`，构建命令：
 
 ```text
 dotnet build RagfairFix.csproj -c Release
@@ -174,6 +237,13 @@ dotnet build RagfairFix.csproj -c Release
 2. 挂售一个可识别物品，不做任何操作等其自然过期。
 3. 确认 Ragman 退还邮件与数量正确。
 4. 只有在该路径仍异常时，才临时启用 1.3.0 诊断版本。
+
+### C. 删除/上传后报价缓存同步（1.5.0）
+
+1. 挂售若干物品，用 ProfileManager 删除该档案，确认报价立即从跳蚤消失（无需重启）。
+2. 上传一个带 `RagfairInfo.Offers` 的档案，确认其报价立即出现在跳蚤并可被购买/搜索（无需重启）。
+3. 检查服务端日志中的 `Removed N cached flea offer(s) of profile ...` 与 `Registered N flea offer(s) for profile ...`。
+4. 若没有上述日志且报价仍残留/未注册，检查服务端是否出现 `Failed to enable flea offer cache sync ...` 告警。
 
 ## 未实现的行为
 

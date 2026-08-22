@@ -6,7 +6,7 @@
     <TargetFramework>net9.0</TargetFramework>
 	<Nullable>enable</Nullable>
     <Authors>Mochix2Milk</Authors>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="0Harmony">
@@ -37,4 +37,5 @@
     <Copy SourceFiles="@(OutputDLL);" DestinationFolder="$(ProjectDir)\bin\$(Configuration)\net9.0\user\mods\RagfairFix" />
   </Target>
 </Project>
+
 
