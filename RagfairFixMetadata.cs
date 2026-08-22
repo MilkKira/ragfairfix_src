@@ -10,7 +10,7 @@ public record RagfairFixMetadata : AbstractModMetadata
     public override string Name { get; init; } = "ragfair-fix";
     public override string Author { get; init; } = "Mochix2Milk";
     public override List<string>? Contributors { get; init; }
-    public override Version Version { get; init; } = new("1.2.0");
+    public override Version Version { get; init; } = new("1.4.0");
     public override Range SptVersion { get; init; } = new("~4.0.0");
     public override List<string>? Incompatibilities { get; init; }
     public override Dictionary<string, Range>? ModDependencies { get; init; }
@@ -18,3 +18,4 @@ public record RagfairFixMetadata : AbstractModMetadata
     public override bool? IsBundleMod { get; init; }
     public override string License { get; init; } = "MIT";
 }
+

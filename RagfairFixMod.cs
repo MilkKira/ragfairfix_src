@@ -3,22 +3,55 @@ using RagfairFix.Services;
 using SPTarkov.DI.Annotations;
 using SPTarkov.Reflection.Patching;
 using SPTarkov.Server.Core.DI;
+using SPTarkov.Server.Core.Helpers;
 using SPTarkov.Server.Core.Models.Utils;
 using SPTarkov.Server.Core.Servers;
+using SPTarkov.Server.Core.Services;
+using SPTarkov.Server.Core.Utils;
 
 namespace RagfairFix;
 
 [Injectable(TypePriority = OnLoadOrder.SaveCallbacks + 1)]
-public class RagfairFixMod(ISptLogger<RagfairFixMod> logger, SaveServer saveServer) : IOnLoad
+public class RagfairFixMod(
+    ISptLogger<RagfairFixMod> logger,
+    SaveServer saveServer,
+    RagfairOfferService ragfairOfferService,
+    ProfileHelper profileHelper,
+    TimeUtil timeUtil) : IOnLoad
 {
     public async Task OnLoad()
     {
         new ReturnUnsoldPlayerOfferQuantityPatch().Enable();
         new ReturnUnsoldPlayerOfferOwnerPatch(saveServer, logger).Enable();
 
+        EnableImmediateDelistedOfferReturn();
+
         var cleanupService = new StartupOrphanOfferCleanupService(saveServer, logger);
         await cleanupService.RepairOrphanedOfferOwnersAsync();
 
         logger.Info("Ragfair fix loaded");
+    }
+
+    /// <summary>
+    ///     Enables the "delist, wait Sell.ExpireSeconds, then return the items on
+    ///     the next ragfair update" feature. Isolated so a target discovery or
+    ///     Harmony failure here cannot abort the existing unsold-offer fixes.
+    /// </summary>
+    private void EnableImmediateDelistedOfferReturn()
+    {
+        try
+        {
+            new FlagOfferForRemovalPatch(ragfairOfferService, profileHelper, logger).Enable();
+            new ExpiredOfferThresholdBypassPatch(timeUtil, logger).Enable();
+            logger.Info("Immediate return of manually delisted offers enabled");
+        }
+        catch (Exception exception)
+        {
+            logger.Error(
+                "Failed to enable immediate return of manually delisted offers; " +
+                "existing unsold-offer fixes remain active and the native " +
+                "ExpiredOfferThreshold behavior is kept.",
+                exception);
+        }
     }
 }
