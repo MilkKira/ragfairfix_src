@@ -6,7 +6,7 @@
     <TargetFramework>net9.0</TargetFramework>
 	<Nullable>enable</Nullable>
     <Authors>Mochix2Milk</Authors>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="0Harmony">
@@ -30,6 +30,11 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+    <PackageReference Include="SPTarkov.Reflection" Version="4.0.13" />
+    <PackageReference Include="SPTarkov.Server.Core" Version="4.0.13" />
+  </ItemGroup>
   <Target Name="CopyToServer" AfterTargets="PostBuildEvent">
     <ItemGroup>
       <OutputDLL Include="$(ProjectDir)$(OutDir)$(TargetName).dll" />
@@ -37,5 +42,4 @@
     <Copy SourceFiles="@(OutputDLL);" DestinationFolder="$(ProjectDir)\bin\$(Configuration)\net9.0\user\mods\RagfairFix" />
   </Target>
 </Project>
-
 

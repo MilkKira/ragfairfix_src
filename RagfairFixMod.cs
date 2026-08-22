@@ -26,6 +26,7 @@ public class RagfairFixMod(
 
         EnableImmediateDelistedOfferReturn();
         EnableOfferCacheSync();
+        EnableRealBuyerNickname();
 
         var cleanupService = new StartupOrphanOfferCleanupService(saveServer, logger);
         await cleanupService.RepairOrphanedOfferOwnersAsync();
@@ -76,6 +77,29 @@ public class RagfairFixMod(
             logger.Error(
                 "Failed to enable flea offer cache sync for profile delete/upload; " +
                 "offers will only refresh after a server restart.",
+                exception);
+        }
+    }
+
+    /// <summary>
+    ///     Replaces the random buyer name in Ragman's offer-sold mail only when
+    ///     another loaded player profile actually purchased the offer. The
+    ///     native random name remains in use for simulated ragfair sales.
+    /// </summary>
+    private void EnableRealBuyerNickname()
+    {
+        try
+        {
+            new CaptureRealBuyerNicknamePatch().Enable();
+            new ScopeOfferSoldMessagePatch().Enable();
+            new UseRealBuyerNicknamePatch().Enable();
+            logger.Info("Real player nicknames in Ragman offer-sold messages enabled");
+        }
+        catch (Exception exception)
+        {
+            logger.Error(
+                "Failed to enable real player nicknames in Ragman offer-sold messages; " +
+                "SPT will keep using random PMC nicknames.",
                 exception);
         }
     }

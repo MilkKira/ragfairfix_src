@@ -3,12 +3,13 @@
 ## 当前状态
 
 - 目标环境：SPT 4.0.13，.NET 9。
-- 当前稳定版本：RagfairFix 1.5.0。
+- 当前稳定版本：RagfairFix 1.6.0。
 - 作者与 Mod GUID：`Mochix2Milk` / `com.ch46284.ragfair-fix`。
 - 1.3.0 的逐次退还诊断日志已经从源码移除；已安装版本恢复为经过校验的 1.2.0 备份。
 - 1.3.0 DLL 被保留为旁路文件 `RagfairFix.dll.1.3.0`，不会被 SPT 当作插件加载。
 - 1.4.0 新增“手动下架后等 `Sell.ExpireSeconds` 到期即立即退还”的独立 Harmony 补丁（见下）。
 - 1.5.0 新增“删除/上传档案后立即同步跳蚤报价缓存”的补丁（见下）。
+- 1.6.0 新增“真实玩家购买玩家报价时，Ragman 成交邮件显示真实买家昵称”的补丁（见下）。
 - 与 ProfileManager 插件（`com.Mochix2Neko.ProfileManager`）兼容：1.5.0 的缓存同步钩子与其删除/上传流程是配合关系，不冲突（见下）。
 
 ## 原始故障
@@ -124,6 +125,51 @@ SPTarkov.Server.Core.Servers.SaveServer
 3. 上传一个带 `RagfairInfo.Offers` 的档案，确认其报价立即出现在跳蚤并可被购买/搜索。
 4. 观察服务端日志：`Removed N cached flea offer(s) of profile ...` 与 `Registered N flea offer(s) for profile ...`。
 
+## 1.6.0 新增：成交邮件显示真实买家昵称
+
+### 背景与行为
+
+SPT 4.0.13 在玩家报价成交时，原生 `GetLocalisedOfferSoldMessage` 会调用 `BotHelper.GetPmcNicknameOfMaxLength`，为 `{buyerNickname}` 随机生成 PMC 昵称。即使另一个真实档案通过跳蚤购买了报价，原生 `CompleteOffer` 也没有接收买方资料，所以卖家收到的 Ragman 邮件仍显示随机名字。
+
+1.6.0 在真实玩家购买入口捕获买方 PMC 档案的 `Info.Nickname`，并且只在生成该次成交邮件的 `{buyerNickname}` 时使用：
+
+```text
+真实玩家 B 购买玩家 A 的报价
+  -> TradeController.BuyPmcItemFromRagfair 捕获 B 的 PMC 昵称
+  -> RagfairOfferHelper.CompleteOffer 给 A 结算
+  -> GetLocalisedOfferSoldMessage 进入成交消息作用域
+  -> BotHelper.GetPmcNicknameOfMaxLength 返回 B 的真实昵称
+  -> A 收到显示 B 昵称的 Ragman 成交邮件
+```
+
+服务端模拟买家成交不经过 `TradeController.BuyPmcItemFromRagfair`，没有真实买家上下文，因此继续使用 SPT 原生随机 PMC 昵称。空白昵称也自动回退到原生随机昵称；昵称超过原生 `maxLength` 时按相同长度约束截断。
+
+### 新增 Harmony 补丁
+
+- `CaptureRealBuyerNicknamePatch`：Prefix/Finalizer 挂真实玩家购买入口，读取买方 `pmcData.Info.Nickname`，并确保正常或异常退出时都恢复之前的上下文。
+- `ScopeOfferSoldMessagePatch`：Prefix/Finalizer 只标记原生成交消息格式化调用，防止真实昵称影响其他随机 PMC 名称用途。
+- `UseRealBuyerNicknamePatch`：仅当以上两个上下文同时存在时跳过随机昵称生成并返回真实买家昵称，否则完整保留原方法。
+
+补丁目标通过 SPT 4.0.13 程序集和参数类型精确解析：
+
+```text
+SPTarkov.Server.Core.Controllers.TradeController
+  BuyPmcItemFromRagfair(MongoId, PmcData, RagfairOffer, OfferRequest, ItemEventRouterResponse) : void
+SPTarkov.Server.Core.Helpers.RagfairOfferHelper
+  GetLocalisedOfferSoldMessage(MongoId, int) : string
+SPTarkov.Server.Core.Helpers.BotHelper
+  GetPmcNicknameOfMaxLength(int, string) : string
+```
+
+上下文使用 `AsyncLocal` 隔离并发购买，并保存/恢复嵌套状态。若任一补丁无法注册，其他既有跳蚤修复仍会加载，成交邮件回退为 SPT 原生随机昵称。
+
+### 验证
+
+1. 启动两个不同昵称的档案 A（卖家）和 B（买家）。
+2. A 在跳蚤挂售物品，B 搜索并购买该玩家报价。
+3. 回到 A，确认 Ragman 成交邮件中的买家昵称等于 B 的 PMC 昵称。
+4. 等待一次服务器模拟成交，确认此类邮件仍显示随机 PMC 昵称。
+
 ## 与 ProfileManager 插件的兼容性
 
 ### 结论
@@ -132,7 +178,7 @@ SPTarkov.Server.Core.Servers.SaveServer
 
 ### 核对依据
 
-- Harmony 补丁面零交集：ProfileManager 插件不引用 Harmony、没有任何补丁；RagfairFix 的补丁目标（`ReturnUnsoldPlayerOffer`、`FlagOfferForRemoval`、`EnoughExpiredOffersExistToProcess`、`SaveServer.RemoveProfile/DeleteProfileById/AddProfile`）不会与它重复挂载。
+- Harmony 补丁面零交集：ProfileManager 插件不引用 Harmony、没有任何补丁；RagfairFix 的补丁目标（`ReturnUnsoldPlayerOffer`、`FlagOfferForRemoval`、`EnoughExpiredOffersExistToProcess`、`SaveServer.RemoveProfile/DeleteProfileById/AddProfile`、`BuyPmcItemFromRagfair`、`GetLocalisedOfferSoldMessage`、`GetPmcNicknameOfMaxLength`）不会与它重复挂载。
 - 路由独立：ProfileManager 通过 `IHttpListener` 只接管 `/profileManager/*` 前缀；RagfairFix 不注册 HTTP 路由。
 - DI 与加载独立：两者都是独立程序集、各自 `[Injectable]` + `IOnLoad`，TypePriority 不同（ProfileManager `PreSptModLoader + 1`，RagfairFix `SaveCallbacks + 1`），无循环依赖。
 - 元数据无冲突：ModGuid/作者不同（`com.Mochix2Neko.ProfileManager` vs `com.ch46284.ragfair-fix`），均未声明 `Incompatibilities` 或 `ModDependencies`。
@@ -207,13 +253,13 @@ RagfairFix 1.3.0 曾加入以下标签用于定位运行时流程：
 
 ## 文件与回滚
 
-- 活动 DLL：`mods/MilkRagfairFix/RagfairFix.dll`（1.5.0 构建后替换）
+- 活动 DLL：`mods/MilkRagfairFix/RagfairFix.dll`（1.6.0 构建后替换）
 - 稳定备份：`mods/MilkRagfairFix/RagfairFix.dll.1.2.0.bak`
 - 诊断版本：`mods/MilkRagfairFix/RagfairFix.dll.1.3.0`
 - 更早的禁用版本：`mods/MilkRagfairFix/RagfairFix.dll.Disabled`
 - 源码：`ragfairfix_src/`
 
-SPT 只应加载扩展名恰好为 `.dll` 的活动文件。旁路备份不要改回 `.dll`，除非明确执行版本切换。1.5.0 源码在 `ragfairfix_src/`，构建命令：
+SPT 只应加载扩展名恰好为 `.dll` 的活动文件。旁路备份不要改回 `.dll`，除非明确执行版本切换。1.6.0 源码在 `ragfairfix_src/`，构建命令：
 
 ```text
 dotnet build RagfairFix.csproj -c Release
